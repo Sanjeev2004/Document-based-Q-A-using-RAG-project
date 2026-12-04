@@ -1,54 +1,39 @@
-# Quick Start Guide
+# Run
 
-## 1. Activate Virtual Environment
+Commands assume the repository root and an activated virtual environment. See `README.md` for what each step does and for the environment variables.
 
-```powershell
-.\venv\Scripts\activate
-```
-
-## 2. Install Dependencies
-
-```powershell
+```bash
 pip install -r requirements.txt
+cp .env.example .env
 ```
 
-## 3. Run Health Checks (Recommended)
+Edit `.env` and set `HUGGINGFACE_API_KEY` before any step that calls the chat model.
 
-```powershell
-python health_check.py
-```
-
-If you only want local checks:
-
-```powershell
+```bash
 python health_check.py --skip-llm
-```
-
-## 4. Ingest a Document
-
-Command line option:
-
-```powershell
-python src\ingestion.py "data\SANJEEV_KUMAR_2K22CO408.pdf"
-```
-
-Or ingest from the Streamlit UI.
-
-## 5. Run the App
-
-```powershell
+python -m src.ingestion data/SANJEEV_KUMAR_2K22CO408.pdf
 streamlit run app.py
 ```
 
-## 6. Optional: Run Tests
+With a real token:
 
-```powershell
+```bash
+python health_check.py
+```
+
+Tests and lint:
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
 pytest -q
 ```
 
-## Troubleshooting
+Retrieval labels, after the index exists and you have replaced the placeholder keyword:
 
-- If dependencies fail to install, confirm the virtual environment is active.
-- If health check fails on model access, verify `HUGGINGFACE_API_KEY` and model permissions.
-- If ingestion fails, verify the PDF path and that text is extractable.
-- If browser does not open, manually visit `http://localhost:8501`.
+```bash
+python -m src.evaluate data/eval_questions.example.json --validate-only
+python -m src.evaluate data/eval_questions.example.json
+```
+
+On Windows, `install.ps1` or `install.bat` installs `requirements.txt`. Activate the virtual environment first. If the browser does not open, use `http://localhost:8501`.

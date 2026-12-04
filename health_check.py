@@ -13,7 +13,6 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
-from typing import List
 
 from huggingface_hub import InferenceClient
 
@@ -28,21 +27,31 @@ from src.vectorstore import repair_chroma_directory
 @dataclass
 class CheckResult:
     name: str
-    ok: bool
+    status: str  # pass, fail, or skip
     detail: str
 
+    @property
+    def ok(self) -> bool:
+        return self.status != "fail"
 
-def check_env() -> CheckResult:
-    if not HUGGINGFACE_API_KEY:
+
+def check_env(require_key: bool) -> CheckResult:
+    if HUGGINGFACE_API_KEY:
         return CheckResult(
             name="Environment",
-            ok=False,
-            detail="HUGGINGFACE_API_KEY is missing in .env.",
+            status="pass",
+            detail="HUGGINGFACE_API_KEY or HF_TOKEN is set.",
+        )
+    if require_key:
+        return CheckResult(
+            name="Environment",
+            status="fail",
+            detail="HUGGINGFACE_API_KEY is missing. Copy .env.example to .env and set it.",
         )
     return CheckResult(
         name="Environment",
-        ok=True,
-        detail="Required environment variables look set.",
+        status="skip",
+        detail="HUGGINGFACE_API_KEY is not set. Generation was not checked.",
     )
 
 
@@ -66,19 +75,19 @@ def check_chroma() -> CheckResult:
             detail = raw_detail.splitlines()[0]
             return CheckResult(
                 name="ChromaDB",
-                ok=False,
+                status="fail",
                 detail=f"Failed to open ChromaDB: {detail}",
             )
         collections_count = completed.stdout.strip() or "0"
         return CheckResult(
             name="ChromaDB",
-            ok=True,
+            status="pass",
             detail=f"Connected to {CHROMA_PERSIST_DIRECTORY}. Collections: {collections_count}.",
         )
     except BaseException as exc:
         return CheckResult(
             name="ChromaDB",
-            ok=False,
+            status="fail",
             detail=f"Failed to open ChromaDB: {exc}",
         )
 
@@ -87,8 +96,8 @@ def check_huggingface_model_access() -> CheckResult:
     if not HUGGINGFACE_API_KEY:
         return CheckResult(
             name="Hugging Face Model Access",
-            ok=False,
-            detail="Skipped because HUGGINGFACE_API_KEY is missing.",
+            status="fail",
+            detail="HUGGINGFACE_API_KEY is missing.",
         )
 
     try:
@@ -104,28 +113,28 @@ def check_huggingface_model_access() -> CheckResult:
             raise RuntimeError("Empty response from model.")
         return CheckResult(
             name="Hugging Face Model Access",
-            ok=True,
+            status="pass",
             detail=f"Model reachable: {HUGGINGFACE_MODEL}",
         )
     except BaseException as exc:
         return CheckResult(
             name="Hugging Face Model Access",
-            ok=False,
+            status="fail",
             detail=f"Failed to invoke model {HUGGINGFACE_MODEL}: {exc}",
         )
 
 
-def run_checks(skip_llm: bool, repair_chroma: bool) -> List[CheckResult]:
+def run_checks(skip_llm: bool, repair_chroma: bool) -> list[CheckResult]:
     chroma_result = check_chroma()
-    results = [check_env()]
-    if repair_chroma and not chroma_result.ok:
+    results = [check_env(require_key=not skip_llm)]
+    if repair_chroma and chroma_result.status == "fail":
         backup_dir = repair_chroma_directory()
         chroma_result = CheckResult(
             name="ChromaDB",
-            ok=False,
+            status="fail",
             detail=(
-                f"{chroma_result.detail} Auto-repair moved old DB to {backup_dir}. "
-                "Re-run health check now."
+                f"{chroma_result.detail} Auto-repair moved the old DB to {backup_dir}. "
+                "Re-run the health check."
             ),
         )
     results.append(chroma_result)
@@ -133,8 +142,8 @@ def run_checks(skip_llm: bool, repair_chroma: bool) -> List[CheckResult]:
         results.append(
             CheckResult(
                 name="Hugging Face Model Access",
-                ok=True,
-                detail="Skipped by --skip-llm flag.",
+                status="skip",
+                detail="Skipped by --skip-llm. This does not prove the model is callable.",
             )
         )
     else:
@@ -147,30 +156,28 @@ def main() -> int:
     parser.add_argument(
         "--skip-llm",
         action="store_true",
-        help="Skip remote LLM access check.",
+        help="Skip the remote model call. A missing API key is reported as skip, not pass.",
     )
     parser.add_argument(
         "--repair-chroma",
         action="store_true",
-        help="If Chroma check fails, move current DB aside and recreate an empty one.",
+        help="If the Chroma check fails, move the current DB aside and create an empty one.",
     )
     args = parser.parse_args()
 
     results = run_checks(skip_llm=args.skip_llm, repair_chroma=args.repair_chroma)
-    failed = [r for r in results if not r.ok]
+    failed = [result for result in results if result.status == "fail"]
 
     print("RAG Health Check")
     print("=" * 40)
     for result in results:
-        status = "PASS" if result.ok else "FAIL"
-        print(f"[{status}] {result.name}: {result.detail}")
+        print(f"[{result.status.upper()}] {result.name}: {result.detail}")
 
+    print("=" * 40)
     if failed:
-        print("=" * 40)
         print(f"Overall: FAIL ({len(failed)} check(s) failed)")
         return 1
 
-    print("=" * 40)
     print("Overall: PASS")
     return 0
 

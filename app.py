@@ -57,6 +57,11 @@ with left:
             st.warning("Start the engine first.")
         elif not question or not question.strip():
             st.warning("Enter a question.")
+        elif use_latest_only and not st.session_state.latest_ingested_sources:
+            st.warning(
+                "No files have been ingested in this session. Upload PDFs, or turn off "
+                '"Use latest uploaded files only" to search the existing index.'
+            )
         else:
             source_filter = None
             if use_latest_only:
@@ -77,7 +82,11 @@ with left:
                         metadata = doc.get("metadata", {})
                         source = metadata.get("source", "Unknown")
                         page = metadata.get("page", "N/A")
-                        with st.expander(f"{i}. {source} (Page {page})", expanded=(i == 1)):
+                        score = metadata.get("score")
+                        label = f"{i}. {source} (page {page})"
+                        if isinstance(score, (int, float)):
+                            label += f", rerank {score:.3f}"
+                        with st.expander(label, expanded=(i == 1)):
                             st.text(doc.get("page_content", "No content"))
             except Exception as e:
                 st.error(f"Query failed: {e}")
