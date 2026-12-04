@@ -55,3 +55,10 @@ data/chroma_db_corrupt_*/
 # Temporary files
 *.tmp
 *.log
+
+# Test and lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/

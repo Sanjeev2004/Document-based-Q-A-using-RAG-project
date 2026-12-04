@@ -1,3 +1,5 @@
+import pytest
+
 import src.ingestion as ingestion
 
 
@@ -7,11 +9,8 @@ def test_ingest_documents_empty_list():
 
 
 def test_ingest_documents_source_name_length_mismatch():
-    try:
+    with pytest.raises(ValueError, match="source_names length must match file_paths length"):
         ingestion.ingest_documents(["a.pdf"], source_names=["a.pdf", "b.pdf"])
-        assert False, "Expected ValueError for mismatched source_names length"
-    except ValueError as exc:
-        assert "source_names length must match file_paths length" in str(exc)
 
 
 def test_ingest_documents_partial_failure(monkeypatch):

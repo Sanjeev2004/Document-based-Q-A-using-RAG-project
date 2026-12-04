@@ -1,0 +1,7 @@
+[
+  {
+    "question": "Replace this question with one the PDF should answer",
+    "expected_keywords": ["replace with a phrase copied from the PDF"],
+    "expected_sources": ["SANJEEV_KUMAR_2K22CO408.pdf"]
+  }
+]

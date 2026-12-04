@@ -1,11 +1,7 @@
 @echo off
-echo Installing dependencies...
-echo.
-echo Step 1: Installing numpy (with pre-built wheel)...
-pip install numpy>=2.0.0
-echo.
-echo Step 2: Installing remaining dependencies...
+echo Installing runtime dependencies...
 pip install -r requirements.txt
 echo.
-echo Installation complete!
+echo For lint and tests, also run: pip install -r requirements-dev.txt
+echo Installation complete.
 pause

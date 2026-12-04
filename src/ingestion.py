@@ -1,32 +1,31 @@
 import os
+import sys
+
+if __package__ in (None, ""):
+    _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _ROOT not in sys.path:
+        sys.path.insert(0, _ROOT)
+
 from typing import Dict, List, Optional
 
 import pdfplumber
 from langchain_core.documents import Document
 from langchain_experimental.text_splitter import SemanticChunker
 from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from src.config import CHROMA_PERSIST_DIRECTORY, CHUNK_OVERLAP, CHUNK_SIZE, EMBEDDING_MODEL
 from src.vectorstore import get_chroma_vectorstore
-
-try:
-    from src.config import EMBEDDING_MODEL, CHROMA_PERSIST_DIRECTORY
-except ImportError:
-    import sys
-
-    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from src.config import EMBEDDING_MODEL, CHROMA_PERSIST_DIRECTORY
 
 
 def load_pdf_with_metadata(file_path: str, source_name: Optional[str] = None) -> List[Document]:
-    """
-    Load PDF with page numbers and filename metadata.
-    """
+    """Load PDF pages. Citations keep the filename and page, not a local path."""
     documents = []
     filename = source_name or os.path.basename(file_path)
 
     try:
         with pdfplumber.open(file_path) as pdf:
-            for i, page in enumerate(pdf.pages):
+            for index, page in enumerate(pdf.pages):
                 text = page.extract_text()
                 if text and text.strip():
                     documents.append(
@@ -34,8 +33,7 @@ def load_pdf_with_metadata(file_path: str, source_name: Optional[str] = None) ->
                             page_content=text,
                             metadata={
                                 "source": filename,
-                                "page": i + 1,
-                                "file_path": file_path,
+                                "page": index + 1,
                             },
                         )
                     )
@@ -46,16 +44,39 @@ def load_pdf_with_metadata(file_path: str, source_name: Optional[str] = None) ->
     return documents
 
 
-def split_documents_semantically(documents: List[Document], embeddings) -> List[Document]:
+def split_documents(documents: List[Document], embeddings) -> List[Document]:
+    """Split on semantic boundaries, with a fixed-window fallback.
+
+    CHUNK_SIZE and CHUNK_OVERLAP apply only to the fallback splitter.
+    SemanticChunker does not take a fixed window.
     """
-    Split documents using Semantic Chunking.
-    """
-    print("Splitting documents using Semantic Chunking...")
-    text_splitter = SemanticChunker(
-        embeddings,
-        breakpoint_threshold_type="percentile",
+    try:
+        print("Splitting documents with semantic chunking...")
+        text_splitter = SemanticChunker(
+            embeddings,
+            breakpoint_threshold_type="percentile",
+        )
+        chunks = text_splitter.split_documents(documents)
+        if chunks:
+            return chunks
+        print("Semantic chunking returned no chunks. Using the recursive splitter.")
+    except Exception as exc:
+        print(f"Semantic chunking failed ({exc}). Using the recursive splitter.")
+
+    fallback = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
     )
-    return text_splitter.split_documents(documents)
+    return fallback.split_documents(documents)
+
+
+def delete_source_chunks(vectorstore, filename: str) -> int:
+    """Delete chunks previously stored for this filename. Returns how many."""
+    existing = vectorstore.get(where={"source": filename}) or {}
+    ids = existing.get("ids") or []
+    if ids:
+        vectorstore.delete(ids=ids)
+    return len(ids)
 
 
 def _ingest_document_with_resources(
@@ -64,15 +85,13 @@ def _ingest_document_with_resources(
     vectorstore,
     source_name: Optional[str] = None,
 ) -> Dict[str, int]:
-    """
-    Ingest a single PDF using already-initialized embeddings/vectorstore.
-    """
+    """Ingest one PDF using embeddings and a vector store that already exist."""
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
     if not file_path.lower().endswith(".pdf"):
         raise ValueError("Only PDF files are supported for ingestion.")
 
-    print(f"--- Starting Ingestion for {file_path} ---")
+    print(f"--- Starting ingestion for {file_path} ---")
     filename = source_name or os.path.basename(file_path)
 
     print("Loading document...")
@@ -81,11 +100,13 @@ def _ingest_document_with_resources(
         raise ValueError("No extractable text found in the PDF.")
     print(f"Loaded {len(raw_docs)} pages.")
 
-    chunks = split_documents_semantically(raw_docs, embeddings)
-    print(f"Created {len(chunks)} semantic chunks.")
+    chunks = split_documents(raw_docs, embeddings)
+    print(f"Created {len(chunks)} chunks.")
 
     print(f"Upserting to ChromaDB at {CHROMA_PERSIST_DIRECTORY}...")
-    vectorstore.delete(where={"source": filename})
+    removed = delete_source_chunks(vectorstore, filename)
+    if removed:
+        print(f"Removed {removed} existing chunks for {filename}.")
 
     ids = []
     for idx, chunk in enumerate(chunks):
@@ -93,22 +114,20 @@ def _ingest_document_with_resources(
         ids.append(f"{filename}:{chunk.metadata.get('page', 'na')}:{idx}")
 
     vectorstore.add_documents(chunks, ids=ids)
-    print("Ingestion Complete!")
+    print("Ingestion complete.")
     return {"pages": len(raw_docs), "chunks": len(chunks)}
 
 
 def ingest_document(file_path: str, source_name: Optional[str] = None) -> Dict[str, int]:
-    """
-    Ingest a document using advanced RAG techniques (ChromaDB).
-    """
+    """Ingest one PDF into the local Chroma collection."""
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"File not found: {file_path}")
     if not file_path.lower().endswith(".pdf"):
         raise ValueError("Only PDF files are supported for ingestion.")
 
-    print(f"Initializing Embeddings: {EMBEDDING_MODEL}")
+    print(f"Initializing embeddings: {EMBEDDING_MODEL}")
     embeddings = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
-    print(f"Connecting ChromaDB at {CHROMA_PERSIST_DIRECTORY}...")
+    print(f"Connecting to ChromaDB at {CHROMA_PERSIST_DIRECTORY}...")
     vectorstore = get_chroma_vectorstore(embeddings, allow_repair=True)
     return _ingest_document_with_resources(
         file_path=file_path,
@@ -119,18 +138,16 @@ def ingest_document(file_path: str, source_name: Optional[str] = None) -> Dict[s
 
 
 def ingest_documents(file_paths: List[str], source_names: Optional[List[str]] = None) -> Dict[str, object]:
-    """
-    Batch ingest multiple PDFs with shared embeddings/vectorstore initialization.
-    """
+    """Ingest several PDFs, loading the embedding model and Chroma once."""
     if not file_paths:
         return {"ingested": [], "failed": [], "total_chunks": 0}
 
     if source_names and len(source_names) != len(file_paths):
         raise ValueError("source_names length must match file_paths length.")
 
-    print(f"Initializing Embeddings once for batch: {EMBEDDING_MODEL}")
+    print(f"Initializing embeddings once for batch: {EMBEDDING_MODEL}")
     embeddings = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
-    print(f"Connecting ChromaDB once for batch at {CHROMA_PERSIST_DIRECTORY}...")
+    print(f"Connecting to ChromaDB once for batch at {CHROMA_PERSIST_DIRECTORY}...")
     vectorstore = get_chroma_vectorstore(embeddings, allow_repair=True)
 
     ingested = []
@@ -168,25 +185,25 @@ def ingest_documents(file_paths: List[str], source_names: Optional[List[str]] = 
 
 
 def clear_vectorstore() -> int:
-    """
-    Remove all documents from the current ChromaDB collection.
-    Returns number of deleted records.
-    """
-    print(f"Initializing Embeddings for clear operation: {EMBEDDING_MODEL}")
+    """Remove every document from the current Chroma collection."""
+    print(f"Initializing embeddings for clear operation: {EMBEDDING_MODEL}")
     embeddings = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
     vectorstore = get_chroma_vectorstore(embeddings, allow_repair=True)
     data = vectorstore.get()
     ids = data.get("ids", []) if data else []
     if ids:
         vectorstore.delete(ids=ids)
-    print(f"Cleared vectorstore documents: {len(ids)}")
+    print(f"Cleared vector store documents: {len(ids)}")
     return len(ids)
 
 
 if __name__ == "__main__":
-    import sys
-
     if len(sys.argv) < 2:
-        print("Usage: python src/ingestion.py <path_to_pdf>")
-    else:
-        ingest_document(sys.argv[1])
+        print("Usage: python -m src.ingestion <path_to_pdf>")
+        raise SystemExit(2)
+    try:
+        stats = ingest_document(sys.argv[1])
+    except (FileNotFoundError, ValueError) as exc:
+        print(exc)
+        raise SystemExit(1) from exc
+    print(f"Pages: {stats['pages']}. Chunks: {stats['chunks']}.")
