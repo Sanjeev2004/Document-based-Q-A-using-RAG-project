@@ -159,7 +159,3 @@ CI workflow:
 2. Conversation memory for multi-turn context.
 3. Dockerized one-command local deployment.
 4. Benchmark harness for retrieval quality and latency tracking.
-
-## 11. License
-
-Add a `LICENSE` file (MIT recommended) before public portfolio distribution.
